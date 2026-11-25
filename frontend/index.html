@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#121a16">
+    <title>Curag · Mandate Console</title>
+  </head>
+  <body>
+    <main>
+      <header class="topline">
+        <div class="brand"><span class="mark" aria-hidden="true">C</span> Curag</div>
+        <div class="network"><span class="dot"></span><span id="network">Connecting</span></div>
+      </header>
+      <section class="intro">
+        <div>
+          <p class="eyebrow">UNISWAP V4 / CURATED LIQUIDITY</p>
+          <h1>Mandate console</h1>
+          <p class="lede">Manage who can rebalance your position and where they can move it.</p>
+        </div>
+        <button id="connect" class="quiet" hidden>Connect wallet</button>
+      </section>
+      <p id="notice" role="status" aria-live="polite">Reading deployment from the chain…</p>
+      <div id="console" hidden>
+        <section class="panel proposal" aria-labelledby="proposal-title">
+          <div>
+            <h2 id="proposal-title">Proposed range</h2>
+            <p id="curator"></p>
+          </div>
+          <div class="fields">
+            <label>Lower tick<input id="lower" type="number" step="60" value="-420" required></label>
+            <label>Upper tick<input id="upper" type="number" step="60" value="480" required></label>
+            <div class="width"><span>Width</span><strong id="proposed-width">900 ticks</strong></div>
+          </div>
+        </section>
+        <section id="positions" class="positions" aria-label="Managed positions"></section>
+        <section class="panel trade">
+          <div>
+            <h2>Route a demo swap</h2>
+            <p id="trade-detail"></p>
+          </div>
+          <button id="swap" class="primary">Swap via Universal Router</button>
+        </section>
+        <footer>
+          <span id="pool"></span>
+          <div class="footer-actions">
+            <a id="download" class="text-button" href="/curag.zip" download hidden>Download project</a>
+            <button id="refresh" class="text-button">Refresh chain state</button>
+          </div>
+        </footer>
+      </div>
+      <dialog id="mandate-dialog" aria-labelledby="mandate-title">
+        <form id="mandate-form">
+          <h2 id="mandate-title">Edit mandate</h2>
+          <label>Curator address<input id="edit-curator" type="text" required pattern="0x[0-9a-fA-F]{40}" autocomplete="off" spellcheck="false"></label>
+          <div class="fields">
+            <label>Minimum tick<input id="edit-min" type="number" step="60" required></label>
+            <label>Maximum tick<input id="edit-max" type="number" step="60" required></label>
+            <label>Minimum width<input id="edit-width" type="number" min="1" required></label>
+          </div>
+          <div class="actions">
+            <button id="cancel-edit" type="button" class="quiet">Cancel</button>
+            <button class="primary" type="submit">Save mandate</button>
+          </div>
+        </form>
+      </dialog>
+    </main>
+    <script type="module" src="/main.js"></script>
+  </body>
+</html>

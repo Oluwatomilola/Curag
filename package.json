@@ -1,0 +1,32 @@
+{
+  "dependencies": {
+    "@foundry-rs/anvil": "1.7.1",
+    "@foundry-rs/cast": "1.7.1",
+    "@foundry-rs/forge": "1.7.1",
+    "@openzeppelin/contracts": "5.4.0",
+    "@uniswap/universal-router": "2.1.0",
+    "@uniswap/v4-core": "1.0.2",
+    "@uniswap/v4-periphery": "1.0.3",
+    "playwright": "1.65.1",
+    "viem": "2.58.6",
+    "vite": "8.3.8"
+  },
+  "name": "curag-hookathon",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:contracts": "forge build --skip test",
+    "test": "forge test",
+    "coverage": "forge coverage --report summary --report lcov && node script/check-coverage.mjs",
+    "chain": "anvil --host 127.0.0.1 --port 8545 --hardfork cancun --silent",
+    "deploy:local": "node script/deploy.mjs local",
+    "deploy:fork": "node script/deploy.mjs fork",
+    "deploy:testnet": "node script/deploy.mjs testnet",
+    "dev": "vite --host 127.0.0.1",
+    "build:frontend": "vite build",
+    "test:frontend": "node test/frontend.mjs"
+  },
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  }
+}

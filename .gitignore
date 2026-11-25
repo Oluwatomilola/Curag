@@ -1,0 +1,12 @@
+node_modules/
+out/
+cache/
+broadcast/
+frontend/dist/
+frontend/public/*deployment.json
+*.key
+.env*
+lcov.info
+test-results/
+demo/state.json
+frontend/public/curag.zip
