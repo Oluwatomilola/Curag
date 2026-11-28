@@ -51,10 +51,13 @@ contract CuragPositionManager is ICuragPositionManager, IUnlockCallback, Reentra
         bytes32 positionId;
         address actor;
         bool rebalancing;
+        bytes32 operationHash;
     }
 
     Context private active;
     mapping(PoolId => mapping(bytes32 => Position)) public positions;
+    mapping(PoolId => mapping(bytes32 => address)) public payoutRecipients;
+    mapping(PoolId => mapping(bytes32 => bool)) public inProgress;
 
     error OnlyDeployer();
     error InvalidHook();
@@ -69,12 +72,16 @@ contract CuragPositionManager is ICuragPositionManager, IUnlockCallback, Reentra
     error SameRange();
     error InsufficientReinvestment();
     error TokenLimit();
+    error InvalidRecipient();
+    error UnexpectedUnlock();
+    error PriceOutsideMandate();
 
     event HookBound(address indexed hook);
     event PositionOpened(PoolId indexed pool, bytes32 indexed id, address indexed owner);
     event PositionRebalanced(PoolId indexed pool, bytes32 indexed id, int24 lower, int24 upper, uint128 liquidity);
     event PositionClosed(PoolId indexed pool, bytes32 indexed id);
     event FeesCollected(PoolId indexed pool, bytes32 indexed id);
+    event PayoutRecipientSet(PoolId indexed pool, bytes32 indexed id, address indexed recipient);
 
     constructor(IPoolManager poolManager_) {
         poolManager = poolManager_;
@@ -111,10 +118,11 @@ contract CuragPositionManager is ICuragPositionManager, IUnlockCallback, Reentra
         if (liquidity == 0 || liquidity > uint128(type(int128).max)) revert InvalidLiquidity();
         id = keccak256(abi.encode(msg.sender, nonce));
         if (positions[pool][id].owner != address(0)) revert ExistingPosition();
-        (address owner,,,,) = hook.mandates(pool, id);
+        address owner = hook.mandateOwner(pool, id);
         if (owner != msg.sender) revert MissingMandate();
         Position memory position = Position(owner, lower, upper, liquidity);
         positions[pool][id] = position;
+        payoutRecipients[pool][id] = owner;
         _execute(pool, Operation(Action.Open, key, id, position, lower, upper, liquidity, max0, max1));
         emit PositionOpened(pool, id, owner);
     }
@@ -127,6 +135,13 @@ contract CuragPositionManager is ICuragPositionManager, IUnlockCallback, Reentra
         _validateRange(key, lower, upper);
         Position memory position = _position(pool, id);
         if (position.lower == lower && position.upper == upper) revert SameRange();
+        if (msg.sender != position.owner) {
+            (uint128 policyMinimum, uint160 minPrice, uint160 maxPrice,,) = hook.curatorControls(pool, id);
+            if (minLiquidity < policyMinimum) revert InsufficientReinvestment();
+            (uint160 price,,,) = poolManager.getSlot0(pool);
+            if (price < minPrice || price > maxPrice) revert PriceOutsideMandate();
+            hook.consumeCuratorRebalance(pool, id);
+        }
         liquidity = _execute(
             pool, Operation(Action.Rebalance, key, id, position, lower, upper, minLiquidity, 0, 0)
         );
@@ -140,7 +155,19 @@ contract CuragPositionManager is ICuragPositionManager, IUnlockCallback, Reentra
         if (position.owner != msg.sender) revert OnlyOwner();
         delete positions[pool][id];
         _execute(pool, Operation(Action.Close, key, id, position, 0, 0, 0, min0, min1));
+        delete payoutRecipients[pool][id];
+        hook.clearMandate(pool, id);
         emit PositionClosed(pool, id);
+    }
+
+    function setPayoutRecipient(PoolKey calldata key, bytes32 id, address recipient) external nonReentrant {
+        if (recipient == address(0)) revert InvalidRecipient();
+        PoolId pool = _pool(key);
+        Position storage position = positions[pool][id];
+        if (position.owner == address(0)) revert UnknownPosition();
+        if (position.owner != msg.sender) revert OnlyOwner();
+        payoutRecipients[pool][id] = recipient;
+        emit PayoutRecipientSet(pool, id, recipient);
     }
 
     function collectFees(PoolKey calldata key, bytes32 id) external nonReentrant {
@@ -153,7 +180,13 @@ contract CuragPositionManager is ICuragPositionManager, IUnlockCallback, Reentra
 
     function unlockCallback(bytes calldata data) external returns (bytes memory) {
         if (msg.sender != address(poolManager)) revert OnlyPoolManager();
+        Context memory ctx = active;
+        if (ctx.actor == address(0) || keccak256(data) != ctx.operationHash) revert UnexpectedUnlock();
         Operation memory op = abi.decode(data, (Operation));
+        if (
+            PoolId.unwrap(op.key.toId()) != PoolId.unwrap(ctx.poolId) || op.id != ctx.positionId
+            || !inProgress[ctx.poolId][ctx.positionId]
+        ) revert UnexpectedUnlock();
         if (op.action == Action.Open) {
             (BalanceDelta cost,) = _modify(op, op.lower, op.upper, int256(uint256(op.liquidity)));
             _pay(op.key.currency0, op.position.owner, cost.amount0(), op.limit0);
@@ -167,8 +200,9 @@ contract CuragPositionManager is ICuragPositionManager, IUnlockCallback, Reentra
             return abi.encode(_reinvest(op, proceeds, fees));
         }
 
-        _take(op.key.currency0, op.position.owner, proceeds.amount0(), op.limit0);
-        _take(op.key.currency1, op.position.owner, proceeds.amount1(), op.limit1);
+        address recipient = payoutRecipients[op.key.toId()][op.id];
+        _take(op.key.currency0, recipient, proceeds.amount0(), op.limit0);
+        _take(op.key.currency1, recipient, proceeds.amount1(), op.limit1);
         return abi.encode(uint128(0));
     }
 
@@ -190,14 +224,18 @@ contract CuragPositionManager is ICuragPositionManager, IUnlockCallback, Reentra
             revert InsufficientReinvestment();
         }
         BalanceDelta residual = proceeds + cost;
-        _take(op.key.currency0, op.position.owner, residual.amount0(), 0);
-        _take(op.key.currency1, op.position.owner, residual.amount1(), 0);
+        address recipient = payoutRecipients[op.key.toId()][op.id];
+        _take(op.key.currency0, recipient, residual.amount0(), 0);
+        _take(op.key.currency1, recipient, residual.amount1(), 0);
     }
 
     function _execute(PoolId pool, Operation memory op) private returns (uint128 result) {
-        active = Context(pool, op.id, msg.sender, op.action == Action.Rebalance);
-        result = abi.decode(poolManager.unlock(abi.encode(op)), (uint128));
+        bytes memory data = abi.encode(op);
+        inProgress[pool][op.id] = true;
+        active = Context(pool, op.id, msg.sender, op.action == Action.Rebalance, keccak256(data));
+        result = abi.decode(poolManager.unlock(data), (uint128));
         delete active;
+        delete inProgress[pool][op.id];
     }
 
     function _modify(Operation memory op, int24 lower, int24 upper, int256 change)

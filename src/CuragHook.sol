@@ -26,6 +26,11 @@ contract CuragHook {
         int24 minTick;   // Lowest permitted lower tick.
         int24 maxTick;   // Highest permitted upper tick.
         int24 minWidth;  // Minimum distance between the two ticks.
+        uint128 minRebalanceLiquidity;
+        uint160 minSqrtPriceX96;
+        uint160 maxSqrtPriceX96;
+        uint64 rebalanceCooldown;
+        uint64 lastRebalance;
     }
 
     // Each pool and managed position has an independent policy.
@@ -40,6 +45,16 @@ contract CuragHook {
     error UnknownPosition();
     error UnauthorizedAction();
     error RangeOutsideMandate();
+    error InvalidRebalanceControls();
+    error RebalanceCooldown();
+
+    event MandateSet(
+        PoolId indexed poolId, bytes32 indexed positionId, address indexed owner, address curator,
+        int24 minTick, int24 maxTick, int24 minWidth, uint128 minRebalanceLiquidity,
+        uint160 minSqrtPriceX96, uint160 maxSqrtPriceX96, uint64 rebalanceCooldown
+    );
+    event CuratorRevoked(PoolId indexed poolId, bytes32 indexed positionId, address indexed owner);
+    event MandateCleared(PoolId indexed poolId, bytes32 indexed positionId);
 
     constructor(IPoolManager poolManager_, ICuragPositionManager positionManager_) {
         if (address(poolManager_) == address(0) || address(positionManager_) == address(0)) {
@@ -62,6 +77,41 @@ contract CuragHook {
         int24 maxTick,
         int24 minWidth
     ) external returns (bytes32 positionId) {
+        return _setMandate(
+            key, nonce, curator, minTick, maxTick, minWidth, 1, 1, type(uint160).max, 0
+        );
+    }
+
+    function setMandateWithControls(
+        PoolKey calldata key,
+        uint256 nonce,
+        address curator,
+        int24 minTick,
+        int24 maxTick,
+        int24 minWidth,
+        uint128 minRebalanceLiquidity,
+        uint160 minSqrtPriceX96,
+        uint160 maxSqrtPriceX96,
+        uint64 rebalanceCooldown
+    ) external returns (bytes32 positionId) {
+        return _setMandate(
+            key, nonce, curator, minTick, maxTick, minWidth, minRebalanceLiquidity,
+            minSqrtPriceX96, maxSqrtPriceX96, rebalanceCooldown
+        );
+    }
+
+    function _setMandate(
+        PoolKey calldata key,
+        uint256 nonce,
+        address curator,
+        int24 minTick,
+        int24 maxTick,
+        int24 minWidth,
+        uint128 minRebalanceLiquidity,
+        uint160 minSqrtPriceX96,
+        uint160 maxSqrtPriceX96,
+        uint64 rebalanceCooldown
+    ) private returns (bytes32 positionId) {
         if (address(key.hooks) != address(this)) revert WrongPoolHook();
 
         // Require valid, usable endpoints and enough room for the minimum width.
@@ -72,10 +122,21 @@ contract CuragHook {
             minTick % spacing != 0 || maxTick % spacing != 0 ||
             minWidth <= 0 || int256(maxTick) - int256(minTick) < int256(minWidth)
         ) revert InvalidRangePolicy();
+        if (
+            minRebalanceLiquidity == 0 || minSqrtPriceX96 == 0 || minSqrtPriceX96 > maxSqrtPriceX96
+        ) revert InvalidRebalanceControls();
 
         // The caller owns this nonce space. The ID stays fixed when the ticks move.
         positionId = keccak256(abi.encode(msg.sender, nonce));
-        mandates[key.toId()][positionId] = Mandate(msg.sender, curator, minTick, maxTick, minWidth);
+        PoolId poolId = key.toId();
+        mandates[poolId][positionId] = Mandate(
+            msg.sender, curator, minTick, maxTick, minWidth, minRebalanceLiquidity,
+            minSqrtPriceX96, maxSqrtPriceX96, rebalanceCooldown, 0
+        );
+        emit MandateSet(
+            poolId, positionId, msg.sender, curator, minTick, maxTick, minWidth, minRebalanceLiquidity,
+            minSqrtPriceX96, maxSqrtPriceX96, rebalanceCooldown
+        );
     }
 
     function revokeCurator(PoolId poolId, uint256 nonce) external {
@@ -84,6 +145,41 @@ contract CuragHook {
         Mandate storage mandate = mandates[poolId][positionId];
         if (mandate.owner != msg.sender) revert UnknownPosition();
         mandate.curator = address(0); // The LP keeps their owner access.
+        emit CuratorRevoked(poolId, positionId, msg.sender);
+    }
+
+    function curatorControls(PoolId poolId, bytes32 positionId)
+        external view returns (uint128 minLiquidity, uint160 minPrice, uint160 maxPrice, uint64 cooldown, uint64 last)
+    {
+        Mandate storage mandate = mandates[poolId][positionId];
+        if (mandate.owner == address(0)) revert UnknownPosition();
+        return (
+            mandate.minRebalanceLiquidity, mandate.minSqrtPriceX96, mandate.maxSqrtPriceX96,
+            mandate.rebalanceCooldown, mandate.lastRebalance
+        );
+    }
+
+    function mandateOwner(PoolId poolId, bytes32 positionId) external view returns (address) {
+        return mandates[poolId][positionId].owner;
+    }
+
+    function consumeCuratorRebalance(PoolId poolId, bytes32 positionId) external {
+        if (msg.sender != address(positionManager)) revert OnlyCuragManager();
+        Mandate storage mandate = mandates[poolId][positionId];
+        if (mandate.owner == address(0)) revert UnknownPosition();
+        if (
+            mandate.lastRebalance != 0
+                && block.timestamp < uint256(mandate.lastRebalance) + mandate.rebalanceCooldown
+        ) {
+            revert RebalanceCooldown();
+        }
+        mandate.lastRebalance = uint64(block.timestamp);
+    }
+
+    function clearMandate(PoolId poolId, bytes32 positionId) external {
+        if (msg.sender != address(positionManager)) revert OnlyCuragManager();
+        delete mandates[poolId][positionId];
+        emit MandateCleared(poolId, positionId);
     }
 
     function beforeAddLiquidity(

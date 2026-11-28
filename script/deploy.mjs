@@ -7,7 +7,7 @@ import {
 } from 'viem'
 import { foundry, unichainSepolia } from 'viem/chains'
 import { privateKeyToAccount } from 'viem/accounts'
-import { erc20, max128 } from '../frontend/protocol.js'
+import { erc20 } from '../frontend/protocol.js'
 
 const mode = process.argv[2] ?? 'local'
 if (!['local', 'fork', 'testnet'].includes(mode)) throw new Error('Use local, fork, or testnet')
@@ -35,7 +35,11 @@ if (publicTestnet) {
   }
   alice = deployer
   bob = deployer
-  curator = getAddress(process.env.CURAG_CURATOR ?? zeroAddress)
+  if (!process.env.CURAG_CURATOR) {
+    throw new Error('Set CURAG_CURATOR to a nonzero testnet curator address for a delegated demo')
+  }
+  curator = getAddress(process.env.CURAG_CURATOR)
+  if (curator === zeroAddress) throw new Error('CURAG_CURATOR cannot be the zero address')
 } else {
   const localWallet = createWalletClient({ chain, transport: http(rpc) })
   const accounts = await localWallet.getAddresses()
@@ -52,6 +56,9 @@ const artifact = async name => {
 }
 const deployWallet = wallet(deployer)
 const hashes = {}
+const q96 = 1n << 96n
+const demoMinSqrtPriceX96 = q96 * 95n / 100n
+const demoMaxSqrtPriceX96 = q96 * 105n / 100n
 async function confirm(hash) {
   const receipt = await client.waitForTransactionReceipt({ hash })
   if (receipt.status !== 'success') throw new Error(`Reverted transaction ${hash}`)
@@ -115,6 +122,8 @@ let salt, hook
 for (let attempt = 1; attempt <= 1_000_000; ++attempt) {
   const candidateSalt = toHex(attempt, { size: 32 })
   const candidate = getCreate2Address({ from: factory, salt: candidateSalt, bytecodeHash: initHash })
+  // Labs routing guidance excludes the 0x91 prefix for hooked-pool routing. Keep this
+  // compatibility rule beside the miner because routing policy can change independently.
   if ((BigInt(candidate) & 0x3fffn) === 0x0a00n && !candidate.toLowerCase().startsWith('0x91')) {
     salt = candidateSalt
     hook = candidate
@@ -150,7 +159,10 @@ for (const [label, owner, nonce, width] of [
   for (const token of [currency0, currency1]) {
     await send(owner, token, erc20, 'approve', [manager, parseEther('100')])
   }
-  await send(owner, hook, hookArtifact.abi, 'setMandate', [key, nonce, curator, -1800, 1800, width], `${label}Mandate`)
+  await send(owner, hook, hookArtifact.abi, 'setMandateWithControls', [
+    key, nonce, curator, -1800, 1800, width, 1n,
+    demoMinSqrtPriceX96, demoMaxSqrtPriceX96, 0,
+  ], `${label}Mandate`)
   await send(owner, manager, positionArtifact.abi, 'open',
     [key, nonce, -1200, 1200, parseEther('1000'), parseEther('60'), parseEther('60')], `${label}Position`)
   const id = keccak256(encodeAbiParameters([{ type: 'address' }, { type: 'uint256' }], [ownerAddress, nonce]))

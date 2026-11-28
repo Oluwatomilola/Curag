@@ -101,13 +101,17 @@ function rebalance(position, actor) {
   })
 }
 
-function editMandate(position, delegate, minTick, maxTick, width) {
+function editMandate(position, delegate, minTick, maxTick, width, minLiquidity, minPrice, maxPrice, cooldown) {
   editingPosition = position
   $('mandate-title').textContent = `Edit ${position.label}’s mandate`
   $('edit-curator').value = delegate
   $('edit-min').value = minTick
   $('edit-max').value = maxTick
   $('edit-width').value = width
+  $('edit-min-liquidity').value = minLiquidity
+  $('edit-min-price').value = minPrice
+  $('edit-max-price').value = maxPrice
+  $('edit-cooldown').value = cooldown
   $('mandate-dialog').showModal()
 }
 
@@ -118,8 +122,12 @@ function saveMandate(event) {
   return run(async () => {
     const curator = getAddress($('edit-curator').value)
     const [minTick, maxTick, width] = ['edit-min', 'edit-max', 'edit-width'].map(id => Number($(id).value))
-    const hash = await write(position.owner, deployment.hook, deployment.abi.hook, 'setMandate',
-      [deployment.key, BigInt(position.nonce), curator, minTick, maxTick, width])
+    const [minLiquidity, minPrice, maxPrice] = ['edit-min-liquidity', 'edit-min-price', 'edit-max-price']
+      .map(id => BigInt($(id).value))
+    const cooldown = Number($('edit-cooldown').value)
+    const hash = await write(position.owner, deployment.hook, deployment.abi.hook, 'setMandateWithControls',
+      [deployment.key, BigInt(position.nonce), curator, minTick, maxTick, width,
+        minLiquidity, minPrice, maxPrice, cooldown])
     return { text: `${position.label} updated the mandate.`, hash }
   })
 }
@@ -178,7 +186,8 @@ async function readPosition(position) {
   return { position, state, policy }
 }
 
-function card({ position, state: [owner, lower, upper], policy: [, delegate, minTick, maxTick, width] }) {
+function card({ position, state: [owner, lower, upper], policy: [,
+  delegate, minTick, maxTick, width, minLiquidity, minPrice, maxPrice, cooldown] }) {
   const active = owner !== zeroAddress
   const delegation = delegate !== zeroAddress
   const canOwner = canAct(position.owner)
@@ -215,7 +224,9 @@ function card({ position, state: [owner, lower, upper], policy: [, delegate, min
   right.textContent = String(maxTick)
   container.querySelector('.actions').append(
     button('Curator rebalance', 'primary', () => rebalance(position, demoActor), !active || !canAct(demoActor)),
-    button('Edit mandate', 'quiet', () => editMandate(position, delegate, minTick, maxTick, width), !active || !canOwner),
+    button('Edit mandate', 'quiet', () => editMandate(
+      position, delegate, minTick, maxTick, width, minLiquidity, minPrice, maxPrice, cooldown
+    ), !active || !canOwner),
     button('Revoke curator', 'quiet', () => revoke(position), !active || !delegation || !canOwner),
     button('Exit position', 'quiet', () => close(position), !active || !canOwner),
   )

@@ -103,7 +103,7 @@ contract CuragTest is Test {
         vm.prank(outsider);
         bytes32 otherId = hook.setMandate(key, 0, outsider, -1200, 1200, 60);
         assertNotEq(otherId, aliceId);
-        (address originalOwner, address originalCurator,,,) = hook.mandates(pool, aliceId);
+        (address originalOwner, address originalCurator,,,,,,,,) = hook.mandates(pool, aliceId);
         assertEq(originalOwner, alice);
         assertEq(originalCurator, curator);
 
@@ -160,6 +160,64 @@ contract CuragTest is Test {
         (address actor, bool rebalancing) = manager.liquidityActor(pool, aliceId);
         assertEq(actor, address(0));
         assertFalse(rebalancing);
+        assertFalse(manager.inProgress(pool, aliceId));
+    }
+
+    function testCuratorControlsAndPayoutRecipient() public {
+        vm.prank(alice);
+        hook.setMandateWithControls(key, 0, curator, -1800, 1800, 600, LIQ, PRICE, PRICE, 1 days);
+
+        vm.expectRevert(CuragPositionManager.InsufficientReinvestment.selector);
+        vm.prank(curator);
+        manager.rebalance(key, aliceId, -420, 480, 1);
+
+        vm.prank(curator);
+        manager.rebalance(key, aliceId, -420, 480, LIQ);
+        vm.expectRevert(CuragHook.RebalanceCooldown.selector);
+        vm.prank(curator);
+        manager.rebalance(key, aliceId, -480, 480, LIQ);
+
+        uint256 outsiderBefore = token0.balanceOf(outsider);
+        vm.prank(alice);
+        manager.setPayoutRecipient(key, aliceId, outsider);
+        vm.prank(alice);
+        manager.close(key, aliceId, 0, 0);
+        assertGt(token0.balanceOf(outsider), outsiderBefore);
+        assertEq(hook.mandateOwner(pool, aliceId), address(0));
+        vm.expectRevert(CuragPositionManager.MissingMandate.selector);
+        vm.prank(alice);
+        manager.open(key, 0, -1200, 1200, LIQ, CAP, CAP);
+    }
+
+    function testCuratorPriceBandAndRecipientGuards() public {
+        vm.prank(alice);
+        hook.setMandateWithControls(key, 0, curator, -1800, 1800, 600, 1, PRICE + 1, type(uint160).max, 0);
+        vm.expectRevert(CuragPositionManager.PriceOutsideMandate.selector);
+        vm.prank(curator);
+        manager.rebalance(key, aliceId, -420, 480, 1);
+
+        vm.expectRevert(CuragPositionManager.InvalidRecipient.selector);
+        vm.prank(alice);
+        manager.setPayoutRecipient(key, aliceId, address(0));
+        vm.expectRevert(CuragPositionManager.OnlyOwner.selector);
+        vm.prank(outsider);
+        manager.setPayoutRecipient(key, aliceId, outsider);
+        vm.expectRevert(CuragPositionManager.UnknownPosition.selector);
+        vm.prank(alice);
+        manager.setPayoutRecipient(key, bytes32(uint256(99)), outsider);
+    }
+
+    function testFuzzRoundingLeavesNoManagerBalanceAndNoCuratorGain(int24 randomTick) public {
+        int24 upper = int24(bound(int256(randomTick), 3, 30)) * 60;
+        uint256 curator0 = token0.balanceOf(curator);
+        uint256 curator1 = token1.balanceOf(curator);
+        vm.prank(curator);
+        manager.rebalance(key, aliceId, -420, upper, 1);
+        assertEq(token0.balanceOf(address(manager)), 0);
+        assertEq(token1.balanceOf(address(manager)), 0);
+        assertEq(token0.balanceOf(curator), curator0);
+        assertEq(token1.balanceOf(curator), curator1);
+        assertFalse(manager.inProgress(pool, aliceId));
     }
 
     function testBadOpenRollsBackAndRetryWorks() public {
@@ -239,6 +297,9 @@ contract CuragTest is Test {
         manager.open(alternate, 0, -1200, 1200, LIQ, CAP, CAP);
         vm.expectRevert(CuragPositionManager.OnlyPoolManager.selector);
         manager.unlockCallback("");
+        vm.expectRevert(CuragPositionManager.UnexpectedUnlock.selector);
+        vm.prank(address(core));
+        manager.unlockCallback("");
     }
 
     function testDirectCoreLiquidityUsesHookAndIsRejected() public {
@@ -278,8 +339,16 @@ contract CuragTest is Test {
         hook.setMandate(key, 2, curator, -1200, 1200, 0);
         vm.expectRevert(CuragHook.InvalidRangePolicy.selector);
         hook.setMandate(key, 2, curator, -1200, 1200, 2460);
+        vm.expectRevert(CuragHook.InvalidRebalanceControls.selector);
+        hook.setMandateWithControls(key, 2, curator, -1200, 1200, 600, 0, 1, type(uint160).max, 0);
         vm.expectRevert(CuragHook.UnknownPosition.selector);
         hook.revokeCurator(pool, 99);
+        vm.expectRevert(CuragHook.UnknownPosition.selector);
+        hook.curatorControls(pool, bytes32(uint256(99)));
+        vm.expectRevert(CuragHook.OnlyCuragManager.selector);
+        hook.consumeCuratorRebalance(pool, aliceId);
+        vm.expectRevert(CuragHook.OnlyCuragManager.selector);
+        hook.clearMandate(pool, aliceId);
 
         ModifyLiquidityParams memory p = ModifyLiquidityParams(-600, 600, 1, aliceId);
         vm.expectRevert(CuragHook.OnlyPoolManager.selector);
