@@ -15,3 +15,4 @@ fs_permissions = [{ access = "read-write", path = "./frontend" }, { access = "re
 
 [fuzz]
 runs = 128
+auto_detect_remappings = false
