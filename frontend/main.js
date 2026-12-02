@@ -50,6 +50,8 @@ function explain(error) {
     SameRange: 'This position already uses the proposed range.',
     InvalidRange: 'Use ordered ticks aligned to the pool’s 60-tick spacing.',
     InsufficientReinvestment: 'The current token balances cannot fund liquidity in the proposed range.',
+    PriceOutsideMandate: 'The pool price is outside this position’s permitted price band.',
+    RebalanceCooldown: 'This position is still within its curator cooldown.',
     V4TooLittleReceived: 'The swap output fell below the demo minimum.',
   }
   return (name && texts[name]) || error.shortMessage || error.message || String(error)
@@ -261,6 +263,29 @@ async function connect() {
   }
 }
 
+function watchWallet() {
+  if (!window.ethereum?.on) return
+  window.ethereum.on('accountsChanged', async accounts => {
+    try {
+      const walletChain = await window.ethereum.request({ method: 'eth_chainId' })
+      signer = accounts.length && Number(walletChain) === chain.id ? getAddress(accounts[0]) : undefined
+      $('connect').textContent = signer ? shorten(signer) : 'Connect wallet'
+      await refresh()
+      const message = signer ? 'Wallet account updated.'
+        : accounts.length ? 'Switch to Unichain Sepolia to continue.' : 'Wallet disconnected.'
+      notice(message, signer ? '' : 'error')
+    } catch (error) {
+      signer = undefined
+      notice(explain(error), 'error')
+    }
+  })
+  window.ethereum.on('chainChanged', () => {
+    signer = undefined
+    notice('Wallet network changed. Reload the page to reconnect on Unichain Sepolia.', 'error')
+    refresh().catch(error => notice(explain(error), 'error'))
+  })
+}
+
 async function start() {
   const response = await fetch(import.meta.env.VITE_CURAG_MANIFEST || '/deployment.json', { cache: 'no-store' })
   if (!response.ok || !response.headers.get('content-type')?.includes('json')) {
@@ -280,6 +305,7 @@ async function start() {
   $('network').textContent = local ? 'Anvil · Local demo' : 'Unichain Sepolia'
   $('connect').hidden = local
   $('connect').addEventListener('click', connect)
+  if (!local) watchWallet()
   $('curator').textContent = `Shared curator ${shorten(deployment.curator)}`
   $('pool').textContent = `Curag hook ${deployment.hook} · ${deployment.key.fee / 10_000}% fee`
   $('trade-detail').textContent = `1 ${deployment.tokenSymbols[0]} → ${deployment.tokenSymbols[1]} · 0.9 minimum out`
